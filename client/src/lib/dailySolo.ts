@@ -218,8 +218,8 @@ function dateKeyFromDay(day: number): string {
 /** A missed day only counts as a rest day if no other rest day falls within the 7 days before it. */
 const REST_DAY_SPACING = 7
 /** Long streaks earn a spare rest day every this many played days. */
-export const SPARE_REST_DAY_EVERY = 30
-export const SPARE_REST_DAY_CAP = 2
+export const SPARE_REST_DAY_EVERY = 20
+export const SPARE_REST_DAY_CAP = 3
 
 export type DailyStreakInfo = {
   current: number
