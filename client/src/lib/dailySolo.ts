@@ -1,4 +1,5 @@
 import { API_BASE_URL } from './apiBase'
+import { fetchOkJson } from './fetchOkJson'
 import { rememberDailyCard } from './inPersonCardFetch'
 import type {
   KnowledgeScoreRules,
@@ -159,12 +160,10 @@ export function hydrateDailyCardCache(challenge: DailyChallenge): void {
 }
 
 export async function fetchDailyChallenge(): Promise<DailyChallenge> {
-  const response = await fetch(`${API_BASE_URL}/cards/daily-challenge`)
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}))
-    throw new Error(body.error ?? `Failed to load daily challenge (${response.status})`)
-  }
-  const challenge = (await response.json()) as DailyChallenge
+  const challenge = await fetchOkJson<DailyChallenge>(
+    `${API_BASE_URL}/cards/daily-challenge`,
+    (status) => `Failed to load daily challenge (${status})`
+  )
   hydrateDailyCardCache(challenge)
   return challenge
 }

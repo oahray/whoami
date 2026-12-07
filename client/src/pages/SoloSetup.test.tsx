@@ -528,4 +528,81 @@ describe('SoloSetup', () => {
     expect(screen.queryByText(/\(500\)/)).not.toBeInTheDocument()
     expect(screen.queryByText(/failed to load content/i)).not.toBeInTheDocument()
   })
+
+  it('shows local progress, records and the custom game offline with a remembered dataset list', async () => {
+    const { saveSoloRecord } = await import('../lib/soloSession')
+    saveSoloRecord({
+      datasetId: 'ds-1',
+      difficulty: [],
+      entityType: 'character',
+      variation: 'challenge',
+      roundDurationMs: 30_000,
+      clueRevealIntervalMs: 10_000,
+      correctCount: 7,
+      activeElapsedMs: 90_000,
+      achievedAt: '2026-01-01T00:00:00.000Z'
+    })
+    localStorage.setItem(
+      'whoami-datasets-cache',
+      JSON.stringify([{ id: 'ds-1', name: 'Bible', is_default: true, source: null, description: null }])
+    )
+    Object.defineProperty(navigator, 'onLine', { value: false, configurable: true })
+    vi.mocked(fetch).mockImplementation(async () => {
+      throw new TypeError('Failed to fetch')
+    })
+
+    renderWithPreferences(
+      <MemoryRouter>
+        <SoloSetup />
+      </MemoryRouter>
+    )
+
+    expect(screen.getByRole('heading', { name: /personal bests/i })).toBeInTheDocument()
+    expect(screen.getByText(/7 correct/i)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: /custom game/i })).toBeInTheDocument()
+    expect(screen.getByText(/internet required to load cards/i)).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText(/loading content/i)).not.toBeInTheDocument())
+    expect(screen.queryByText(/couldn't load game content/i)).not.toBeInTheDocument()
+  })
+
+  it('offers to try again when today’s challenge fails to load', async () => {
+    const original = vi.mocked(fetch).getMockImplementation()!
+    let dailyUp = false
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).includes('/cards/daily-challenge') && !dailyUp) {
+        throw new TypeError('Failed to fetch')
+      }
+      return original(input, init)
+    })
+
+    renderWithPreferences(
+      <MemoryRouter>
+        <SoloSetup />
+      </MemoryRouter>
+    )
+
+    const retry = await screen.findByRole('button', { name: /try again/i })
+    expect(screen.getByText(/couldn't load today's challenge/i)).toBeInTheDocument()
+    dailyUp = true
+    fireEvent.click(retry)
+    expect(await screen.findByText(/today's challenge/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /try again/i })).not.toBeInTheDocument()
+  })
+
+  it('checks for a newer Daily when the app comes back to the foreground', async () => {
+    renderWithPreferences(
+      <MemoryRouter>
+        <SoloSetup />
+      </MemoryRouter>
+    )
+    await screen.findByText(/today's challenge/i)
+    const dailyCalls = () =>
+      vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes('/cards/daily-challenge')).length
+    const before = dailyCalls()
+
+    // The fixture's challenge is from an earlier day, so it counts as stale.
+    document.dispatchEvent(new Event('visibilitychange'))
+    await waitFor(() => expect(dailyCalls()).toBe(before + 1))
+  })
 })
+

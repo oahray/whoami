@@ -1,4 +1,5 @@
 import { API_BASE_URL } from './apiBase'
+import { fetchWithTimeout } from './fetchOkJson'
 import { type DifficultySelection } from './difficultySelection'
 import { DEFAULT_ENTITY_TYPE_FILTER, type EntityTypeFilter } from './entityTypeFilter'
 import type { GameDifficultyMode } from '../types'
@@ -85,7 +86,7 @@ export async function fetchInPersonEligibility(
     entityType,
     difficulty: 'any'
   })
-  const res = await fetch(`${API_BASE_URL}/cards/eligibility?${params}`)
+  const res = await fetchWithTimeout(`${API_BASE_URL}/cards/eligibility?${params}`)
   if (!res.ok) {
     const body = await res.json().catch(() => ({}))
     throw new Error(body.error ?? `Failed to load eligibility (${res.status})`)

@@ -209,11 +209,12 @@ describe('Daily rest days', () => {
     const d = (n: number) => new Date(start + (n - 1) * 86_400_000).toISOString().slice(0, 10)
     const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => d(from + i))
 
-    it('banks one spare every 30 played days, up to two', () => {
-      expect(computeDailyStreaks(range(1, 29), d(29)).spareRestDays).toBe(0)
-      expect(computeDailyStreaks(range(1, 30), d(30)).spareRestDays).toBe(1)
-      expect(computeDailyStreaks(range(1, 60), d(60)).spareRestDays).toBe(2)
-      expect(computeDailyStreaks(range(1, 90), d(90)).spareRestDays).toBe(2)
+    it('banks one spare every 20 played days, up to three', () => {
+      expect(computeDailyStreaks(range(1, 19), d(19)).spareRestDays).toBe(0)
+      expect(computeDailyStreaks(range(1, 20), d(20)).spareRestDays).toBe(1)
+      expect(computeDailyStreaks(range(1, 40), d(40)).spareRestDays).toBe(2)
+      expect(computeDailyStreaks(range(1, 60), d(60)).spareRestDays).toBe(3)
+      expect(computeDailyStreaks(range(1, 80), d(80)).spareRestDays).toBe(3)
     })
 
     it('covers two missed days in a row with the weekly rest day plus a spare', () => {
@@ -236,9 +237,10 @@ describe('Daily rest days', () => {
     })
 
     it('keeps the streak alive today when spares cover the last few days', () => {
-      const info = computeDailyStreaks(range(1, 60), d(64))
+      // Missed 61 to 64: the weekly rest day plus all three spares.
+      const info = computeDailyStreaks(range(1, 60), d(65))
       expect(info.current).toBe(60)
-      expect(info.sparesCoveringNow).toBe(2)
+      expect(info.sparesCoveringNow).toBe(3)
       expect(info.spareRestDays).toBe(0)
     })
 
