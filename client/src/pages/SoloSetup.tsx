@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { DifficultyMultiSelect } from '../components/DifficultyMultiSelect'
 import LoadingState from '../components/LoadingState'
@@ -18,7 +18,9 @@ import {
   SPARE_REST_DAY_CAP,
   SPARE_REST_DAY_EVERY,
   hydrateDailyCardCache,
+  dailyDateKey,
   loadDailyProgress,
+  readCachedDailyChallenge,
   msUntilNextDaily,
   type DailyChallenge
 } from '../lib/dailySolo'
@@ -94,6 +96,7 @@ import { fadeOutMenuMusic } from '../lib/menuMusic'
 import { playSound, unlockAudio } from '../lib/sounds'
 import { useMenuMusic } from '../hooks/useMenuMusic'
 import type { PublicDataset } from '../types'
+import { readCachedDatasets, writeCachedDatasets } from '../lib/datasetsCache'
 
 const TIMER_OPTIONS = [15, 30, 45, 60]
 const CLUE_INTERVAL_OPTIONS = [5, 10, 15]
@@ -104,14 +107,26 @@ const MET_CARDS_STAGE_LABELS: Record<MasteryStage, string> = {
   encountered: 'Not got right yet'
 }
 
+function preferredDatasetId(rows: PublicDataset[], prefsDatasetId?: string): string {
+  return (
+    (prefsDatasetId && rows.some((row) => row.id === prefsDatasetId) && prefsDatasetId) ||
+    rows.find((dataset) => dataset.is_default)?.id ||
+    rows[0]?.id ||
+    ''
+  )
+}
+
 function SoloSetup() {
   const navigate = useNavigate()
   useMenuMusic()
   const { status: maintenanceStatus } = useMaintenanceStatus()
   const maintenanceBlocking = isMaintenanceBlockingNewGames(maintenanceStatus)
   const savedPrefs = loadSoloSetupPreferences()
-  const [datasets, setDatasets] = useState<PublicDataset[]>([])
-  const [datasetId, setDatasetId] = useState('')
+  const [datasets, setDatasets] = useState<PublicDataset[]>(readCachedDatasets)
+  // Local progress and records are keyed by dataset, so pick one before the server answers.
+  const [datasetId, setDatasetId] = useState(
+    () => preferredDatasetId(datasets, savedPrefs?.datasetId) || savedPrefs?.datasetId || ''
+  )
   const [entityType, setEntityType] = useState<EntityTypeFilter>(
     savedPrefs?.entityType ?? DEFAULT_ENTITY_TYPE_FILTER
   )
@@ -126,18 +141,20 @@ function SoloSetup() {
     savedPrefs ? savedPrefs.clueRevealIntervalMs / 1000 : 5
   )
   const [eligibility, setEligibility] = useState<InPersonEligibility | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(() => datasets.length === 0)
   const [eligibilityLoading, setEligibilityLoading] = useState(false)
   const [starting, setStarting] = useState(false)
   const [savedRun, setSavedRun] = useState(loadResumableSoloRun)
   const [confirmNewRun, setConfirmNewRun] = useState(false)
-  const [dailyChallenge, setDailyChallenge] = useState<DailyChallenge | null>(null)
+  const [dailyChallenge, setDailyChallenge] = useState<DailyChallenge | null>(() =>
+    readCachedDailyChallenge()
+  )
   const [dailyLoading, setDailyLoading] = useState(true)
   // Bumped when the next Daily unlocks so it loads without a manual refresh.
   const [dailyReloadKey, setDailyReloadKey] = useState(0)
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [dailyError, setDailyError] = useState<string | null>(null)
-  const [dailyProgress] = useState(loadDailyProgress)
+  const [dailyProgress, setDailyProgress] = useState(loadDailyProgress)
   const [dailyShareState, setDailyShareState] = useState<
     'idle' | 'working' | 'shared' | 'downloaded' | 'error'
   >('idle')
@@ -432,6 +449,22 @@ function SoloSetup() {
     )
   }
 
+  // Coming back to the app doesn't remount this page, so check for a stale or missing Daily
+  // and re-read local progress that another tab or a finished game may have changed.
+  const dailyStaleRef = useRef(true)
+  dailyStaleRef.current =
+    dailyError != null || dailyChallenge == null || dailyChallenge.dateKey !== dailyDateKey()
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return
+      setDailyProgress(loadDailyProgress())
+      setSavedRun(loadResumableSoloRun())
+      if (navigator.onLine && dailyStaleRef.current) setDailyReloadKey((key) => key + 1)
+    }
+    document.addEventListener('visibilitychange', refresh)
+    return () => document.removeEventListener('visibilitychange', refresh)
+  }, [])
+
   useEffect(() => {
     const online = () => setOffline(false)
     const offlineHandler = () => setOffline(true)
@@ -450,6 +483,7 @@ function SoloSetup() {
     }
     let cancelled = false
     setDailyLoading(true)
+    setDailyError(null)
     fetchDailyChallenge()
       .then((challenge) => {
         if (!cancelled) setDailyChallenge(challenge)
@@ -474,18 +508,14 @@ function SoloSetup() {
       .then((rows) => {
         if (cancelled) return
         setDatasets(rows)
-        const prefs = loadSoloSetupPreferences()
-        const preferred =
-          (prefs?.datasetId && rows.some((row) => row.id === prefs.datasetId) && prefs.datasetId) ||
-          rows.find((dataset) => dataset.is_default)?.id ||
-          rows[0]?.id ||
-          ''
-        setDatasetId(preferred)
+        writeCachedDatasets(rows)
+        setDatasetId(preferredDatasetId(rows, loadSoloSetupPreferences()?.datasetId))
       })
       .catch((err) => {
         if (cancelled) return
         logSetupLoadError('Solo setup: datasets', err)
-        setError(SETUP_CONTENT_LOAD_ERROR)
+        // With a remembered list the page still works; the offline banner covers starting a game.
+        if (readCachedDatasets().length === 0) setError(SETUP_CONTENT_LOAD_ERROR)
       })
       .finally(() => !cancelled && setLoading(false))
     return () => {
@@ -620,7 +650,7 @@ function SoloSetup() {
   }
 
   const startDaily = () => {
-    if (!dailyChallenge || offline || maintenanceBlocking) return
+    if (!dailyChallenge || maintenanceBlocking) return
     hydrateDailyCardCache(dailyChallenge)
     const existing = loadSoloSession()
     if (
@@ -751,14 +781,23 @@ function SoloSetup() {
         <MaintenanceBanner status={maintenanceStatus} />
         {offline && (
           <p role="status" className="banner-warning">
-            Internet required to load cards. Reconnect to start.
+            {dailyChallenge && !todayResult
+              ? "You're offline. Today's challenge still works; other games need a connection."
+              : 'Internet required to load cards. Reconnect to start.'}
           </p>
         )}
         {loading && <LoadingState label="Loading content" layout="page" />}
         {error && (
           <p role="alert" className="banner-danger">{error}</p>
         )}
-        {!dailyLoading && dailyChallenge && (
+        {dailyLoading && !dailyChallenge && !offline && (
+          <section
+            aria-busy="true"
+            aria-label="Loading today's challenge"
+            className="h-28 animate-pulse rounded-xl border border-primary/20 bg-primary/5 motion-reduce:animate-none"
+          />
+        )}
+        {dailyChallenge && (
           <section className="rounded-xl border border-primary/30 bg-primary/10 p-4 shadow-sm md:p-5">
             <div className="flex items-start gap-3">
               <span className="material-symbols-outlined text-2xl text-primary" aria-hidden>
@@ -894,7 +933,7 @@ function SoloSetup() {
               <button
                 type="button"
                 onClick={startDaily}
-                disabled={offline || maintenanceBlocking}
+                disabled={maintenanceBlocking}
                 className="mt-4 w-full rounded-lg bg-primary py-3 font-bold text-white hover:bg-primary/90 disabled:opacity-50"
               >
                 Play today
@@ -902,158 +941,168 @@ function SoloSetup() {
             )}
           </section>
         )}
-        {!dailyLoading && dailyError && !dailyChallenge && (
-          <p className="text-center text-xs text-foreground-muted">{dailyError}</p>
-        )}
-        {!loading && (
+        {!dailyLoading && dailyError && !dailyChallenge && !offline && (
           <section
-            key={masteryTick}
-            className="space-y-4 rounded-lg border border-edge bg-surface p-4 shadow-sm"
+            role="alert"
+            className="flex items-center justify-between gap-3 rounded-xl border border-edge bg-surface p-4 shadow-sm"
           >
-            <div className="flex items-center gap-2">
-              <span className="material-symbols-outlined text-primary" aria-hidden>
-                school
-              </span>
-              <div>
-                <h2 className="text-base font-bold">Progress</h2>
-                <p className="text-xs text-foreground-muted">
-                  {selectedDatasetName
-                    ? `Saved on this device for ${selectedDatasetName}.`
-                    : 'Saved on this device.'}
-                </p>
-              </div>
-            </div>
-            <details className="rounded-lg bg-surface-muted p-3">
-              <summary className="cursor-pointer text-sm font-semibold text-foreground">
-                How learning works
-              </summary>
-              <ul className="mt-2 list-disc space-y-1.5 pl-4 text-xs text-foreground-muted">
-                <li>
-                  <span className="font-semibold text-foreground">Needs review:</span> you missed or
-                  ran out of time. Tap{' '}
-                  <span className="font-semibold text-foreground">Review</span> below to try those
-                  again.
-                </li>
-                <li>
-                  <span className="font-semibold text-foreground">Learning:</span> you got it right
-                  at least once.
-                </li>
-                <li>
-                  <span className="font-semibold text-foreground">Familiar:</span> three correct
-                  guesses.
-                </li>
-                <li>
-                  <span className="font-semibold text-foreground">Mastered:</span> five correct
-                  guesses, including one from the first clue.
-                </li>
-                <li>
-                  <span className="font-semibold text-foreground">First clue:</span> how often a
-                  correct guess used only the first clue.
-                </li>
-              </ul>
-            </details>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              {(
-                [
-                  {
-                    icon: 'visibility',
-                    value: String(masterySummary.encountered),
-                    label: 'Encountered',
-                    iconClass: 'bg-primary/10 text-primary',
-                    opensMetCards: true
-                  },
-                  {
-                    icon: 'verified',
-                    value: String(masterySummary.mastered),
-                    label: 'Mastered',
-                    iconClass: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
-                  },
-                  {
-                    icon: 'replay',
-                    value: String(masterySummary.needsReview),
-                    label: 'Needs review',
-                    iconClass: 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
-                  },
-                  {
-                    icon: 'bolt',
-                    value:
-                      masterySummary.firstClueAccuracy == null
-                        ? '—'
-                        : `${Math.round(masterySummary.firstClueAccuracy * 100)}%`,
-                    label: 'First clue',
-                    iconClass: 'bg-primary/10 text-primary'
-                  }
-                ] as const
-              ).map((stat) => {
-                const opens =
-                  'opensMetCards' in stat && stat.opensMetCards && masterySummary.encountered > 0
-                const Tile = opens ? 'button' : 'div'
-                return (
-                <Tile
-                  key={stat.label}
-                  {...(opens
-                    ? {
-                        type: 'button' as const,
-                        onClick: () => setMetCardsOpen(true),
-                        'aria-haspopup': 'dialog' as const,
-                        'aria-label': `Encountered: ${stat.value}. Show the cards you've met`
-                      }
-                    : {})}
-                  className={`flex min-w-0 flex-col gap-1 rounded-md border border-edge bg-surface p-3 text-left shadow-sm ${
-                    opens ? 'hover:border-primary/40 hover:bg-primary/5' : ''
-                  }`}
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <div
-                      className={`flex size-8 shrink-0 items-center justify-center rounded-md ${stat.iconClass}`}
-                    >
-                      <span className="material-symbols-outlined text-lg" aria-hidden>
-                        {stat.icon}
-                      </span>
-                    </div>
-                    <p className="min-w-0 text-xs font-medium leading-tight text-foreground sm:text-sm">
-                      {stat.label}
-                    </p>
-                  </div>
-                  <p className="flex items-center justify-between pl-10 text-xl font-bold tabular-nums text-foreground">
-                    {stat.value}
-                    {opens && (
-                      <span className="material-symbols-outlined text-lg text-foreground-muted" aria-hidden>
-                        chevron_right
-                      </span>
-                    )}
-                  </p>
-                </Tile>
-                )
-              })}
-            </div>
-            {masterySummary.needsReview > 0 ? (
-              <button
-                type="button"
-                onClick={() => void startReview()}
-                disabled={!canStartReview}
-                className="w-full rounded-lg bg-primary py-3 font-bold text-white hover:bg-primary/90 disabled:opacity-50"
-              >
-                {starting ? 'Starting…' : `Review ${masterySummary.needsReview} missed`}
-              </button>
-            ) : (
-              <p className="rounded-lg border border-dashed border-edge px-3 py-3 text-center text-sm text-foreground-muted">
-                Miss or time out a card in Daily, Classic, or Endurance.{' '}
-                <span className="font-semibold text-foreground">Review</span> will show up here.
-              </p>
-            )}
-            {masterySummary.encountered > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setClearProgressOpen(true)}
-                  className="w-full text-sm font-semibold text-foreground-muted underline-offset-2 hover:text-foreground hover:underline"
-                >
-                  Clear learning progress
-                </button>
-              )}
+            <p className="text-sm text-foreground-muted">Couldn&apos;t load today&apos;s challenge.</p>
+            <button
+              type="button"
+              onClick={() => setDailyReloadKey((key) => key + 1)}
+              className="shrink-0 rounded-lg border-2 border-primary px-3 py-1.5 text-sm font-semibold text-primary hover:bg-primary/10"
+            >
+              Try again
+            </button>
           </section>
         )}
-        {!loading && datasets.length > 0 && (
+        <section
+          key={masteryTick}
+          className="space-y-4 rounded-lg border border-edge bg-surface p-4 shadow-sm"
+        >
+          <div className="flex items-center gap-2">
+            <span className="material-symbols-outlined text-primary" aria-hidden>
+              school
+            </span>
+            <div>
+              <h2 className="text-base font-bold">Progress</h2>
+              <p className="text-xs text-foreground-muted">
+                {selectedDatasetName
+                  ? `Saved on this device for ${selectedDatasetName}.`
+                  : 'Saved on this device.'}
+              </p>
+            </div>
+          </div>
+          <details className="rounded-lg bg-surface-muted p-3">
+            <summary className="cursor-pointer text-sm font-semibold text-foreground">
+              How learning works
+            </summary>
+            <ul className="mt-2 list-disc space-y-1.5 pl-4 text-xs text-foreground-muted">
+              <li>
+                <span className="font-semibold text-foreground">Needs review:</span> you missed or
+                ran out of time. Tap{' '}
+                <span className="font-semibold text-foreground">Review</span> below to try those
+                again.
+              </li>
+              <li>
+                <span className="font-semibold text-foreground">Learning:</span> you got it right
+                at least once.
+              </li>
+              <li>
+                <span className="font-semibold text-foreground">Familiar:</span> three correct
+                guesses.
+              </li>
+              <li>
+                <span className="font-semibold text-foreground">Mastered:</span> five correct
+                guesses, including one from the first clue.
+              </li>
+              <li>
+                <span className="font-semibold text-foreground">First clue:</span> how often a
+                correct guess used only the first clue.
+              </li>
+            </ul>
+          </details>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {(
+              [
+                {
+                  icon: 'visibility',
+                  value: String(masterySummary.encountered),
+                  label: 'Encountered',
+                  iconClass: 'bg-primary/10 text-primary',
+                  opensMetCards: true
+                },
+                {
+                  icon: 'verified',
+                  value: String(masterySummary.mastered),
+                  label: 'Mastered',
+                  iconClass: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                },
+                {
+                  icon: 'replay',
+                  value: String(masterySummary.needsReview),
+                  label: 'Needs review',
+                  iconClass: 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                },
+                {
+                  icon: 'bolt',
+                  value:
+                    masterySummary.firstClueAccuracy == null
+                      ? '—'
+                      : `${Math.round(masterySummary.firstClueAccuracy * 100)}%`,
+                  label: 'First clue',
+                  iconClass: 'bg-primary/10 text-primary'
+                }
+              ] as const
+            ).map((stat) => {
+              const opens =
+                'opensMetCards' in stat && stat.opensMetCards && masterySummary.encountered > 0
+              const Tile = opens ? 'button' : 'div'
+              return (
+              <Tile
+                key={stat.label}
+                {...(opens
+                  ? {
+                      type: 'button' as const,
+                      onClick: () => setMetCardsOpen(true),
+                      'aria-haspopup': 'dialog' as const,
+                      'aria-label': `Encountered: ${stat.value}. Show the cards you've met`
+                    }
+                  : {})}
+                className={`flex min-w-0 flex-col gap-1 rounded-md border border-edge bg-surface p-3 text-left shadow-sm ${
+                  opens ? 'hover:border-primary/40 hover:bg-primary/5' : ''
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <div
+                    className={`flex size-8 shrink-0 items-center justify-center rounded-md ${stat.iconClass}`}
+                  >
+                    <span className="material-symbols-outlined text-lg" aria-hidden>
+                      {stat.icon}
+                    </span>
+                  </div>
+                  <p className="min-w-0 text-xs font-medium leading-tight text-foreground sm:text-sm">
+                    {stat.label}
+                  </p>
+                </div>
+                <p className="flex items-center justify-between pl-10 text-xl font-bold tabular-nums text-foreground">
+                  {stat.value}
+                  {opens && (
+                    <span className="material-symbols-outlined text-lg text-foreground-muted" aria-hidden>
+                      chevron_right
+                    </span>
+                  )}
+                </p>
+              </Tile>
+              )
+            })}
+          </div>
+          {masterySummary.needsReview > 0 ? (
+            <button
+              type="button"
+              onClick={() => void startReview()}
+              disabled={!canStartReview}
+              className="w-full rounded-lg bg-primary py-3 font-bold text-white hover:bg-primary/90 disabled:opacity-50"
+            >
+              {starting ? 'Starting…' : `Review ${masterySummary.needsReview} missed`}
+            </button>
+          ) : (
+            <p className="rounded-lg border border-dashed border-edge px-3 py-3 text-center text-sm text-foreground-muted">
+              Miss or time out a card in Daily, Classic, or Endurance.{' '}
+              <span className="font-semibold text-foreground">Review</span> will show up here.
+            </p>
+          )}
+          {masterySummary.encountered > 0 && (
+              <button
+                type="button"
+                onClick={() => setClearProgressOpen(true)}
+                className="w-full text-sm font-semibold text-foreground-muted underline-offset-2 hover:text-foreground hover:underline"
+              >
+                Clear learning progress
+              </button>
+            )}
+        </section>
+        {datasets.length > 0 && (
           <section className="space-y-4 rounded-lg border border-edge bg-surface p-4 shadow-sm">
             <div>
               <h2 className="text-base font-bold">Custom game</h2>
@@ -1329,27 +1378,25 @@ function SoloSetup() {
           </div>
         )}
 
-        {!loading && (
-          <section className="rounded-lg border border-edge bg-surface p-4 shadow-sm space-y-4">
-            <div className="flex items-center gap-2">
-              <span className="material-symbols-outlined text-primary">leaderboard</span>
-              <h2 className="text-base font-bold">Personal bests</h2>
+        <section className="rounded-lg border border-edge bg-surface p-4 shadow-sm space-y-4">
+          <div className="flex items-center gap-2">
+            <span className="material-symbols-outlined text-primary">leaderboard</span>
+            <h2 className="text-base font-bold">Personal bests</h2>
+          </div>
+          <p className="text-xs text-foreground-muted">
+            {selectedDatasetName
+              ? `Top 10 per mode on this device for ${selectedDatasetName}.`
+              : 'Top 10 per mode on this device.'}
+          </p>
+          {!hasAnyRecords ? (
+            <p className="text-sm text-foreground-muted">No records yet. Finish a run to set one.</p>
+          ) : (
+            <div className="space-y-2">
+              {renderRecordMode('Classic', challengeRecords, 'challenge')}
+              {renderRecordMode('Endurance', enduranceRecords, 'endurance')}
             </div>
-            <p className="text-xs text-foreground-muted">
-              {selectedDatasetName
-                ? `Top 10 per mode on this device for ${selectedDatasetName}.`
-                : 'Top 10 per mode on this device.'}
-            </p>
-            {!hasAnyRecords ? (
-              <p className="text-sm text-foreground-muted">No records yet. Finish a run to set one.</p>
-            ) : (
-              <div className="space-y-2">
-                {renderRecordMode('Classic', challengeRecords, 'challenge')}
-                {renderRecordMode('Endurance', enduranceRecords, 'endurance')}
-              </div>
-            )}
-          </section>
-        )}
+          )}
+        </section>
         <Link
           to="/solo/stats"
           className="flex items-center justify-center gap-1.5 py-2 text-sm font-semibold text-foreground-muted underline-offset-2 hover:text-foreground hover:underline"
@@ -1361,7 +1408,7 @@ function SoloSetup() {
         </Link>
       </main>
 
-      {!loading && datasets.length > 0 && (
+      {datasets.length > 0 && (
         <div className="sticky bottom-0 z-10 border-t border-edge bg-surface/80 p-2 backdrop-blur-md pb-[max(0.5rem,env(safe-area-inset-bottom))]">
           <div className="setup-shell flex flex-col gap-1.5 px-1 md:px-2">
             {savedRun ? (

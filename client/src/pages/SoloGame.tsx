@@ -10,6 +10,7 @@ import { encodeDifficultySelection } from '../lib/difficultySelection'
 import { clueCardIcon } from '../lib/entityTypeFilter'
 import {
   getActiveDailyStreak,
+  hydrateDailyFromCache,
   saveDailyResult,
   type DailyProgress
 } from '../lib/dailySolo'
@@ -299,6 +300,9 @@ function SoloGame() {
     if (!stored) {
       navigate('/solo', { replace: true })
       return
+    }
+    if (stored.variation === 'daily' && stored.dailyChallengeId) {
+      hydrateDailyFromCache(stored.dailyChallengeId)
     }
     setSession(stored)
     activeSession.current = stored

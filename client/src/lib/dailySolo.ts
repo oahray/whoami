@@ -1,4 +1,5 @@
 import { API_BASE_URL } from './apiBase'
+import { fetchOkJson } from './fetchOkJson'
 import { rememberDailyCard } from './inPersonCardFetch'
 import type {
   KnowledgeScoreRules,
@@ -158,14 +159,51 @@ export function hydrateDailyCardCache(challenge: DailyChallenge): void {
   }
 }
 
-export async function fetchDailyChallenge(): Promise<DailyChallenge> {
-  const response = await fetch(`${API_BASE_URL}/cards/daily-challenge`)
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}))
-    throw new Error(body.error ?? `Failed to load daily challenge (${response.status})`)
+const DAILY_CHALLENGE_CACHE_KEY = 'whoami-daily-challenge-cache'
+
+// The challenge carries all its cards and Solo scores on the device, so once it has
+// loaded, today's Daily can be played without a connection.
+function saveCachedDailyChallenge(challenge: DailyChallenge): void {
+  if (!challenge.cards) return
+  try {
+    localStorage.setItem(DAILY_CHALLENGE_CACHE_KEY, JSON.stringify(challenge))
+  } catch {
+    /* storage full; the Daily just needs the network again */
   }
-  const challenge = (await response.json()) as DailyChallenge
+}
+
+function readAnyCachedDailyChallenge(): DailyChallenge | null {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(DAILY_CHALLENGE_CACHE_KEY) ?? 'null') as
+      | DailyChallenge
+      | null
+    return parsed && typeof parsed.challengeId === 'string' && Array.isArray(parsed.entityIds)
+      ? parsed
+      : null
+  } catch {
+    return null
+  }
+}
+
+/** Today's challenge if it was loaded earlier on this device. */
+export function readCachedDailyChallenge(todayKey = dailyDateKey()): DailyChallenge | null {
+  const challenge = readAnyCachedDailyChallenge()
+  return challenge?.dateKey === todayKey ? challenge : null
+}
+
+/** Refills the in-memory card cache after a reload, so a Daily in progress can carry on offline. */
+export function hydrateDailyFromCache(challengeId: string): void {
+  const challenge = readAnyCachedDailyChallenge()
+  if (challenge?.challengeId === challengeId) hydrateDailyCardCache(challenge)
+}
+
+export async function fetchDailyChallenge(): Promise<DailyChallenge> {
+  const challenge = await fetchOkJson<DailyChallenge>(
+    `${API_BASE_URL}/cards/daily-challenge`,
+    (status) => `Failed to load daily challenge (${status})`
+  )
   hydrateDailyCardCache(challenge)
+  saveCachedDailyChallenge(challenge)
   return challenge
 }
 
@@ -218,8 +256,8 @@ function dateKeyFromDay(day: number): string {
 /** A missed day only counts as a rest day if no other rest day falls within the 7 days before it. */
 const REST_DAY_SPACING = 7
 /** Long streaks earn a spare rest day every this many played days. */
-export const SPARE_REST_DAY_EVERY = 30
-export const SPARE_REST_DAY_CAP = 2
+export const SPARE_REST_DAY_EVERY = 20
+export const SPARE_REST_DAY_CAP = 3
 
 export type DailyStreakInfo = {
   current: number
