@@ -159,12 +159,51 @@ export function hydrateDailyCardCache(challenge: DailyChallenge): void {
   }
 }
 
+const DAILY_CHALLENGE_CACHE_KEY = 'whoami-daily-challenge-cache'
+
+// The challenge carries all its cards and Solo scores on the device, so once it has
+// loaded, today's Daily can be played without a connection.
+function saveCachedDailyChallenge(challenge: DailyChallenge): void {
+  if (!challenge.cards) return
+  try {
+    localStorage.setItem(DAILY_CHALLENGE_CACHE_KEY, JSON.stringify(challenge))
+  } catch {
+    /* storage full; the Daily just needs the network again */
+  }
+}
+
+function readAnyCachedDailyChallenge(): DailyChallenge | null {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(DAILY_CHALLENGE_CACHE_KEY) ?? 'null') as
+      | DailyChallenge
+      | null
+    return parsed && typeof parsed.challengeId === 'string' && Array.isArray(parsed.entityIds)
+      ? parsed
+      : null
+  } catch {
+    return null
+  }
+}
+
+/** Today's challenge if it was loaded earlier on this device. */
+export function readCachedDailyChallenge(todayKey = dailyDateKey()): DailyChallenge | null {
+  const challenge = readAnyCachedDailyChallenge()
+  return challenge?.dateKey === todayKey ? challenge : null
+}
+
+/** Refills the in-memory card cache after a reload, so a Daily in progress can carry on offline. */
+export function hydrateDailyFromCache(challengeId: string): void {
+  const challenge = readAnyCachedDailyChallenge()
+  if (challenge?.challengeId === challengeId) hydrateDailyCardCache(challenge)
+}
+
 export async function fetchDailyChallenge(): Promise<DailyChallenge> {
   const challenge = await fetchOkJson<DailyChallenge>(
     `${API_BASE_URL}/cards/daily-challenge`,
     (status) => `Failed to load daily challenge (${status})`
   )
   hydrateDailyCardCache(challenge)
+  saveCachedDailyChallenge(challenge)
   return challenge
 }
 

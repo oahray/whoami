@@ -1,14 +1,17 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   computeDailyStreaks,
   DAILY_DETAIL_DAYS,
+  fetchDailyChallenge,
   getActiveDailyStreak,
   getBestDailyStreak,
   getDailyBestScore,
   hydrateDailyCardCache,
+  hydrateDailyFromCache,
   formatDailyCountdown,
   loadDailyProgress,
   msUntilNextDaily,
+  readCachedDailyChallenge,
   saveDailyResult,
   summarizeDailyResult,
   type DailyChallenge
@@ -365,3 +368,63 @@ describe('Daily summaries', () => {
     }
   })
 })
+
+describe('offline Daily', () => {
+  const today = new Date().toISOString().slice(0, 10)
+  const challenge = (dateKey: string) => ({
+    challengeId: `${dateKey}-v1`,
+    challengeVersion: 1,
+    dateKey,
+    datasetId: 'ds-1',
+    datasetName: 'Bible',
+    difficulty: 'any',
+    entityType: 'all',
+    roundDurationMs: 30_000,
+    clueRevealIntervalMs: 5_000,
+    entityIds: ['moses'],
+    cards: {
+      moses: {
+        entity: { id: 'moses', name: 'Moses', type: 'character', aliases: [] },
+        clues: [{ order: 1, text: 'I parted the sea.', citations: null }]
+      }
+    },
+    scoringVersion: 1,
+    scoringRules: {
+      basePoints: 1000,
+      additionalCluePenalty: 150,
+      elapsedSecondPenalty: 10,
+      incorrectGuessPenalty: 100,
+      minimumCorrectScore: 100
+    }
+  })
+
+  beforeEach(() => {
+    localStorage.clear()
+    resetInPersonCardCacheForTests()
+  })
+
+  it('keeps today’s challenge on the device once it has loaded', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => challenge(today) }) as Response))
+    await fetchDailyChallenge()
+    expect(readCachedDailyChallenge()?.challengeId).toBe(`${today}-v1`)
+    vi.unstubAllGlobals()
+  })
+
+  it('forgets a challenge from an earlier day', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => challenge('2026-01-01') }) as Response))
+    await fetchDailyChallenge()
+    expect(readCachedDailyChallenge()).toBeNull()
+    vi.unstubAllGlobals()
+  })
+
+  it('refills the card cache after a reload', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => challenge(today) }) as Response))
+    await fetchDailyChallenge()
+    vi.unstubAllGlobals()
+    resetInPersonCardCacheForTests()
+    expect(peekCachedDailyCard(`${today}-v1`, 'moses')).toBeNull()
+    hydrateDailyFromCache(`${today}-v1`)
+    expect(peekCachedDailyCard(`${today}-v1`, 'moses')?.entity.name).toBe('Moses')
+  })
+})
+

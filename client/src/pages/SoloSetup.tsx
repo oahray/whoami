@@ -20,6 +20,7 @@ import {
   hydrateDailyCardCache,
   dailyDateKey,
   loadDailyProgress,
+  readCachedDailyChallenge,
   msUntilNextDaily,
   type DailyChallenge
 } from '../lib/dailySolo'
@@ -145,7 +146,9 @@ function SoloSetup() {
   const [starting, setStarting] = useState(false)
   const [savedRun, setSavedRun] = useState(loadResumableSoloRun)
   const [confirmNewRun, setConfirmNewRun] = useState(false)
-  const [dailyChallenge, setDailyChallenge] = useState<DailyChallenge | null>(null)
+  const [dailyChallenge, setDailyChallenge] = useState<DailyChallenge | null>(() =>
+    readCachedDailyChallenge()
+  )
   const [dailyLoading, setDailyLoading] = useState(true)
   // Bumped when the next Daily unlocks so it loads without a manual refresh.
   const [dailyReloadKey, setDailyReloadKey] = useState(0)
@@ -647,7 +650,7 @@ function SoloSetup() {
   }
 
   const startDaily = () => {
-    if (!dailyChallenge || offline || maintenanceBlocking) return
+    if (!dailyChallenge || maintenanceBlocking) return
     hydrateDailyCardCache(dailyChallenge)
     const existing = loadSoloSession()
     if (
@@ -778,7 +781,9 @@ function SoloSetup() {
         <MaintenanceBanner status={maintenanceStatus} />
         {offline && (
           <p role="status" className="banner-warning">
-            Internet required to load cards. Reconnect to start.
+            {dailyChallenge && !todayResult
+              ? "You're offline. Today's challenge still works; other games need a connection."
+              : 'Internet required to load cards. Reconnect to start.'}
           </p>
         )}
         {loading && <LoadingState label="Loading content" layout="page" />}
@@ -928,7 +933,7 @@ function SoloSetup() {
               <button
                 type="button"
                 onClick={startDaily}
-                disabled={offline || maintenanceBlocking}
+                disabled={maintenanceBlocking}
                 className="mt-4 w-full rounded-lg bg-primary py-3 font-bold text-white hover:bg-primary/90 disabled:opacity-50"
               >
                 Play today

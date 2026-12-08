@@ -604,5 +604,48 @@ describe('SoloSetup', () => {
     document.dispatchEvent(new Event('visibilitychange'))
     await waitFor(() => expect(dailyCalls()).toBe(before + 1))
   })
+
+  it('lets you play today’s challenge offline once it has loaded on this device', async () => {
+    const today = new Date().toISOString().slice(0, 10)
+    const todayChallenge = {
+      challengeId: `${today}-v1`,
+      challengeVersion: 1,
+      dateKey: today,
+      datasetId: 'ds-1',
+      datasetName: 'Bible',
+      difficulty: 'any',
+      entityType: 'all',
+      roundDurationMs: 30_000,
+      clueRevealIntervalMs: 5_000,
+      entityIds: ['daily-0'],
+      cards: {
+        'daily-0': {
+          entity: { id: 'daily-0', name: 'daily-0', type: 'character', aliases: [] },
+          clues: [{ order: 1, text: 'daily-0 clue', citations: null }]
+        }
+      },
+      scoringVersion: 1,
+      scoringRules: {
+        basePoints: 1000,
+        additionalCluePenalty: 150,
+        elapsedSecondPenalty: 10,
+        incorrectGuessPenalty: 100,
+        minimumCorrectScore: 100
+      }
+    }
+    localStorage.setItem('whoami-daily-challenge-cache', JSON.stringify(todayChallenge))
+    Object.defineProperty(navigator, 'onLine', { value: false, configurable: true })
+    vi.mocked(fetch).mockImplementation(async () => {
+      throw new TypeError('Failed to fetch')
+    })
+
+    renderWithPreferences(<MemoryRouter><SoloSetup /></MemoryRouter>)
+
+    expect(screen.getByText(/today's challenge still works/i)).toBeInTheDocument()
+    const playToday = screen.getByRole('button', { name: /play today/i })
+    expect(playToday).toBeEnabled()
+    fireEvent.click(playToday)
+    expect(loadSoloSession()).toMatchObject({ variation: 'daily', dailyChallengeId: `${today}-v1` })
+  })
 })
 
